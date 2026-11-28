@@ -26,6 +26,7 @@ export function markScrollable(img: HTMLImageElement) {
 export function ScrollCoverImage(props: React.ImgHTMLAttributes<HTMLImageElement>) {
   return (
     <img
+      referrerPolicy="no-referrer"
       {...props}
       onLoad={(e) => {
         markScrollable(e.currentTarget);

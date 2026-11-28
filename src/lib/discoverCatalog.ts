@@ -74,5 +74,5 @@ export function discoverCoverSrc(image: string, imageDir: string): string {
   if (!image.startsWith('local:')) return image;
   const name = image.slice(6);
   if (isNative()) return convertFileSrc(name, 'sthumb');
-  return imageDir ? convertFileSrc(`${imageDir}\\${name}`) : image;
+  return imageDir ? convertFileSrc(`${imageDir.replace(/\\+$/, '')}/${name}`) : image;
 }
