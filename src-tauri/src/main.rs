@@ -2346,6 +2346,46 @@ fn acknowledge_capture(app: tauri::AppHandle, capture: Capture) -> Result<(), St
     Ok(())
 }
 fn main() {
+    #[cfg(target_os = "linux")]
+    {
+        // On Linux (especially inside AppImage or across distros like Fedora, openSUSE, Arch),
+        // WebKitGTK / GIO needs to locate the system CA certificate bundle to validate HTTPS requests.
+        if std::env::var_os("SSL_CERT_FILE").is_none() {
+            for cert in &[
+                "/etc/pki/tls/certs/ca-bundle.crt",      // Fedora, RHEL, CentOS
+                "/etc/ssl/certs/ca-certificates.crt",    // Debian, Ubuntu, Arch, Alpine
+                "/var/lib/ca-certificates/ca-bundle.pem",// openSUSE
+                "/etc/ssl/ca-bundle.pem",
+                "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
+            ] {
+                if std::path::Path::new(cert).is_file() {
+                    std::env::set_var("SSL_CERT_FILE", cert);
+                    break;
+                }
+            }
+        }
+        if std::env::var_os("SSL_CERT_DIR").is_none() {
+            for dir in &["/etc/ssl/certs", "/etc/pki/tls/certs"] {
+                if std::path::Path::new(dir).is_dir() {
+                    std::env::set_var("SSL_CERT_DIR", dir);
+                    break;
+                }
+            }
+        }
+        if std::env::var_os("GIO_MODULE_DIR").is_none() {
+            for dir in &[
+                "/usr/lib64/gio/modules",                // Fedora x86_64
+                "/usr/lib/x86_64-linux-gnu/gio/modules", // Ubuntu / Debian x86_64
+                "/usr/lib/gio/modules",                  // Arch, generic
+            ] {
+                if std::path::Path::new(dir).is_dir() {
+                    std::env::set_var("GIO_MODULE_DIR", dir);
+                    break;
+                }
+            }
+        }
+    }
+
     if std::env::args().any(|arg| arg == "--discover-refresh") {
         #[cfg(target_os = "windows")]
         let app_dir = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("com.sightline.app"));
