@@ -1,4 +1,4 @@
-//! Manages the bundled Chrome/Brave extension folder, native messaging host manifest, and browser registry entries.
+//! Manages the bundled Chrome/Brave/Edge extension folder, native messaging host manifest, and browser registry entries.
 
 use std::{
     collections::BTreeSet,
@@ -50,9 +50,15 @@ pub fn normalize_extension_id(raw: &str) -> Result<String, String> {
 }
 
 pub fn sightline_local_dir() -> Result<PathBuf, String> {
+    #[cfg(target_os = "windows")]
     let local = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("APPDATA"))
         .ok_or("LOCALAPPDATA unavailable")?;
+    #[cfg(not(target_os = "windows"))]
+    let local = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+        .ok_or("Data directory unavailable")?;
     Ok(PathBuf::from(local).join("Sightline"))
 }
 
@@ -65,33 +71,45 @@ pub fn native_host_manifest_path() -> Result<PathBuf, String> {
 }
 
 pub fn find_bridge_exe() -> Option<PathBuf> {
-    let exe_name = if cfg!(windows) {
-        "sightline-bridge.exe"
+    let candidate_names: &[&str] = if cfg!(windows) {
+        &["sightline-bridge.exe", "sightline-bridge-x86_64-pc-windows-msvc.exe"]
     } else {
-        "sightline-bridge"
-    };
-    let triple_name = if cfg!(windows) {
-        "sightline-bridge-x86_64-pc-windows-msvc.exe"
-    } else {
-        "sightline-bridge"
+        &[
+            "sightline-bridge",
+            "sightline-bridge-x86_64-unknown-linux-gnu",
+            "sightline-bridge-aarch64-unknown-linux-gnu",
+        ]
     };
 
     if let Ok(current) = std::env::current_exe() {
         if let Some(dir) = current.parent() {
-            for candidate_name in [exe_name, triple_name] {
+            for candidate_name in candidate_names {
                 let sibling = dir.join(candidate_name);
                 if sibling.is_file() {
                     return Some(sibling);
                 }
             }
-            for ancestor in current.ancestors().skip(1).take(5) {
-                for rel in [
+            let rel_candidates: &[&str] = if cfg!(windows) {
+                &[
                     "target/release/sightline-bridge.exe",
                     "target/debug/sightline-bridge.exe",
                     "src-tauri/target/release/sightline-bridge.exe",
                     "src-tauri/target/debug/sightline-bridge.exe",
                     "src-tauri/binaries/sightline-bridge-x86_64-pc-windows-msvc.exe",
-                ] {
+                ]
+            } else {
+                &[
+                    "target/release/sightline-bridge",
+                    "target/debug/sightline-bridge",
+                    "src-tauri/target/release/sightline-bridge",
+                    "src-tauri/target/debug/sightline-bridge",
+                    "src-tauri/binaries/sightline-bridge-x86_64-unknown-linux-gnu",
+                    "src-tauri/binaries/sightline-bridge-aarch64-unknown-linux-gnu",
+                    "src-tauri/binaries/sightline-bridge",
+                ]
+            };
+            for ancestor in current.ancestors().skip(1).take(5) {
+                for rel in rel_candidates {
                     let candidate = ancestor.join(rel);
                     if candidate.is_file() {
                         return Some(candidate);
@@ -247,7 +265,29 @@ fn register_native_messaging_keys(manifest_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "linux")]
+fn register_native_messaging_keys(manifest_path: &Path) -> Result<(), String> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME unavailable")?;
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    let browser_dirs = [
+        config.join("google-chrome"),
+        config.join("chromium"),
+        config.join("BraveSoftware").join("Brave-Browser"),
+        config.join("microsoft-edge"),
+        config.join("vivaldi"),
+    ];
+    let manifest_bytes = fs::read(manifest_path).map_err(|e| e.to_string())?;
+    for browser in browser_dirs {
+        let hosts_dir = browser.join("NativeMessagingHosts");
+        if fs::create_dir_all(&hosts_dir).is_ok() {
+            let target = hosts_dir.join("com.sightline.capture.json");
+            let _ = fs::write(target, &manifest_bytes);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
 fn register_native_messaging_keys(_manifest_path: &Path) -> Result<(), String> {
     Ok(())
 }
@@ -343,8 +383,54 @@ fn detect_browser_extensions(registered_ids: &[String]) -> Vec<DetectedExtension
             }
         }
     }
-    #[cfg(not(target_os = "windows"))]
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let config = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| home.map(|h| h.join(".config")));
+        if let Some(cfg) = config {
+            let browsers = [
+                ("Chrome", cfg.join("google-chrome")),
+                ("Chromium", cfg.join("chromium")),
+                ("Brave", cfg.join("BraveSoftware").join("Brave-Browser")),
+                ("Edge", cfg.join("microsoft-edge")),
+                ("Vivaldi", cfg.join("vivaldi")),
+            ];
+            let registered_set: BTreeSet<String> = registered_ids.iter().cloned().collect();
+            let mut seen = std::collections::HashSet::new();
+            for (browser, user_data) in browsers {
+                let Ok(entries) = fs::read_dir(&user_data) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let profile_dir = entry.path();
+                    if !profile_dir.is_dir() {
+                        continue;
+                    }
+                    let profile_name = entry.file_name().to_string_lossy().into_owned();
+                    if profile_name != "Default" && !profile_name.starts_with("Profile ") {
+                        continue;
+                    }
+                    for pref_name in ["Preferences", "Secure Preferences"] {
+                        let pref_path = profile_dir.join(pref_name);
+                        if let Ok(raw) = fs::read_to_string(&pref_path) {
+                            for item in scan_preferences_json(&raw, browser, &profile_name, &registered_set) {
+                                if seen.insert((item.id.clone(), item.browser.clone())) {
+                                    results.push(item);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "linux")))]
     let _ = registered_ids;
+
     results
 }
 
@@ -388,6 +474,13 @@ pub async fn open_extension_folder(app: tauri::AppHandle) -> Result<String, Stri
                 .arg(&clean)
                 .spawn()
                 .map_err(|e| format!("Could not open File Explorer: {e}"))?;
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            std::process::Command::new("xdg-open")
+                .arg(&clean)
+                .spawn()
+                .map_err(|e| format!("Could not open file manager: {e}"))?;
         }
         Ok(clean)
     })
@@ -437,7 +530,7 @@ mod tests {
         let tmp = std::env::temp_dir().join(format!("sightline-bridge-setup-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
         let manifest = tmp.join("native-host.json");
-        let bridge = tmp.join("sightline-bridge.exe");
+        let bridge = tmp.join(if cfg!(windows) { "sightline-bridge.exe" } else { "sightline-bridge" });
 
         let id1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
         let id2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_string();

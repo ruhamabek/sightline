@@ -8,7 +8,31 @@ const tauriDir = path.join(root, 'src-tauri');
 const extSrc = path.join(root, 'extension');
 const extDest = path.join(tauriDir, 'resources', 'extension');
 const binariesDir = path.join(tauriDir, 'binaries');
-const triple = process.platform === 'win32' ? 'x86_64-pc-windows-msvc' : `${process.arch}-${process.platform}`;
+
+function getTargetTriple() {
+  if (process.env.TARGET_TRIPLE) return process.env.TARGET_TRIPLE;
+  try {
+    const res = spawnSync('rustc', ['-vV'], { encoding: 'utf8' });
+    if (res.status === 0 && res.stdout) {
+      const match = res.stdout.match(/^host:\s*([^\r\n]+)/m);
+      if (match && match[1]) return match[1].trim();
+    }
+  } catch {
+    // fallback below
+  }
+  if (process.platform === 'win32') {
+    return process.arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
+  }
+  if (process.platform === 'linux') {
+    return process.arch === 'arm64' ? 'aarch64-unknown-linux-gnu' : 'x86_64-unknown-linux-gnu';
+  }
+  if (process.platform === 'darwin') {
+    return process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
+  }
+  return `${process.arch}-${process.platform}`;
+}
+
+const triple = getTargetTriple();
 const exeExt = process.platform === 'win32' ? '.exe' : '';
 const stagedBridge = path.join(binariesDir, `sightline-bridge-${triple}${exeExt}`);
 

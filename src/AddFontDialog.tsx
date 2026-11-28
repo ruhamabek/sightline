@@ -654,7 +654,7 @@ export function AddFontDialog({
               <div className="font-picker-list">
                 {!nativeApp ? (
                   <div className="font-picker-empty">
-                    Open Sightline on your Windows desktop to search locally installed fonts.
+                    Open Sightline on your desktop to search locally installed fonts.
                   </div>
                 ) : localLoading ? (
                   <div className="font-picker-empty">Scanning installed system fonts...</div>

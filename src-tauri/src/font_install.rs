@@ -19,7 +19,52 @@ fn decode_font(bytes: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub fn install(source: &Path, name: &str) -> Result<String, String> {
-    #[cfg(not(windows))] { let _ = (source, name); Err("Font installation is currently supported on Windows only".into()) }
+    #[cfg(all(not(windows), not(target_os = "linux")))] {
+        let _ = (source, name);
+        Err("Font installation is currently supported on Linux and Windows only".into())
+    }
+    #[cfg(target_os = "linux")] {
+        let source_bytes = decode_font(&fs::read(source).map_err(|e| e.to_string())?)?;
+        let ext = if &source_bytes[..4] == b"OTTO" { "otf" } else { "ttf" };
+        let stem = source.file_stem().and_then(|v| v.to_str()).ok_or("Invalid font file")?;
+        let file_name = format!("{stem}.{ext}");
+        let path = Path::new(&file_name);
+        let fonts_dir = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")))
+            .unwrap_or_else(|| PathBuf::from("~/.local/share"))
+            .join("fonts");
+        fs::create_dir_all(&fonts_dir).map_err(|e| e.to_string())?;
+
+        // Check if an identical font file already exists
+        if let Ok(entries) = fs::read_dir(&fonts_dir) {
+            for entry in entries.flatten() {
+                let existing = entry.path();
+                if existing.extension().and_then(|v| v.to_str()).map(|v| v.eq_ignore_ascii_case(&ext)).unwrap_or(false)
+                    && fs::metadata(&existing).map(|m| m.len() == source_bytes.len() as u64).unwrap_or(false)
+                    && fs::read(&existing).map(|b| b == source_bytes).unwrap_or(false)
+                {
+                    return Ok("This font is already installed for your user account.".into());
+                }
+            }
+        }
+
+        let dest = fonts_dir.join(&file_name);
+        let dest = if dest.exists() && fs::read(&dest).map(|b| b != source_bytes).unwrap_or(true) {
+            fonts_dir.join(format!("{}-{}.{}", path.file_stem().unwrap_or_default().to_string_lossy(), uuid::Uuid::new_v4(), ext))
+        } else { dest };
+
+        fs::write(&dest, &source_bytes).map_err(|e| e.to_string())?;
+
+        // Refresh fontconfig cache if fc-cache is installed
+        let _ = Command::new("fc-cache")
+            .arg("-f")
+            .arg(&fonts_dir)
+            .output();
+
+        let _ = name;
+        Ok("Font installed for your user account.".into())
+    }
     #[cfg(windows)] {
         let source_bytes = decode_font(&fs::read(source).map_err(|e| e.to_string())?)?;
         let ext = if &source_bytes[..4] == b"OTTO" { "otf" } else { "ttf" };

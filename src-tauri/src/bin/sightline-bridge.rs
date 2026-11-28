@@ -15,7 +15,14 @@ fn reply(v: Value) -> io::Result<()> {
  reply_to(&mut out, v)
 }
 fn library_config() -> Result<(PathBuf,PathBuf),Box<dyn std::error::Error>> {
- let config=PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA unavailable")?).join("com.sightline.app");
+ #[cfg(target_os = "windows")]
+ let config_dir = std::env::var_os("APPDATA").ok_or("APPDATA unavailable")?;
+ #[cfg(not(target_os = "windows"))]
+ let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+     .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config").into_os_string()))
+     .or_else(|| std::env::var_os("APPDATA"))
+     .ok_or("Config directory unavailable")?;
+ let config = PathBuf::from(config_dir).join("com.sightline.app");
  let library=PathBuf::from(fs::read_to_string(config.join("library-path.txt")).map_err(|_|"Open Sightline and choose a library folder first")?.trim());
  if !library.is_dir(){return Err("The selected Sightline library folder is unavailable".into())}
  let inbox=PathBuf::from(fs::read_to_string(config.join("capture-inbox.txt")).map_err(|_|"Open the updated Sightline app and choose a library first")?.trim());
@@ -24,11 +31,26 @@ fn library_config() -> Result<(PathBuf,PathBuf),Box<dyn std::error::Error>> {
 fn ffmpeg_program() -> PathBuf {
  let exe_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
  if let Some(paths)=std::env::var_os("PATH") { for dir in std::env::split_paths(&paths) { let exe=dir.join(exe_name); if exe.is_file(){return exe} } }
+ #[cfg(target_os = "windows")]
  if let Some(local)=std::env::var_os("LOCALAPPDATA") {
   let managed=PathBuf::from(&local).join("Sightline").join("tools").join("ffmpeg").join(exe_name);
   if managed.is_file(){return managed}
   let packages=PathBuf::from(local).join("Microsoft").join("WinGet").join("Packages");
   if let Ok(entries)=fs::read_dir(packages) { for entry in entries.flatten() { if entry.file_name().to_string_lossy().starts_with("Gyan.FFmpeg_") { if let Ok(builds)=fs::read_dir(entry.path()) { for build in builds.flatten() {let exe=build.path().join("bin").join("ffmpeg.exe");if exe.is_file(){return exe}} } } } }
+ }
+ #[cfg(not(target_os = "windows"))]
+ {
+  let data_dir = std::env::var_os("XDG_DATA_HOME")
+   .map(PathBuf::from)
+   .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share")));
+  if let Some(data) = data_dir {
+   let managed = data.join("Sightline").join("tools").join("ffmpeg").join(exe_name);
+   if managed.is_file() { return managed; }
+  }
+  for common in ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg"] {
+   let p = PathBuf::from(common);
+   if p.is_file() { return p; }
+  }
  }
  PathBuf::from("ffmpeg")
 }

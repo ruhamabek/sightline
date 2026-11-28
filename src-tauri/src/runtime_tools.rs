@@ -53,9 +53,12 @@ fn gallery_dl_lock() -> &'static Mutex<()> {
 }
 
 pub fn managed_tools_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .or_else(|| std::env::var_os("APPDATA"))
-        .map(|base| PathBuf::from(base).join("Sightline").join("tools"))
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA"));
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("share").into_os_string()));
+    base.map(|b| PathBuf::from(b).join("Sightline").join("tools"))
 }
 
 fn hidden_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {

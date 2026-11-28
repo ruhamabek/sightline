@@ -1443,59 +1443,77 @@ async fn copy_image_to_clipboard(
     if time.is_some_and(|t| !t.is_finite() || t < 0.0) {
         return Err("Invalid frame time".into());
     }
-    #[cfg(target_os = "windows")]
-    {
-        let resolved_asset = match file {
-            Some(rel) => {
-                let root = library_path(&app)?;
-                let asset = trash::resolve_asset_disk_path(&root, &rel, trashed)?;
-                Some(asset)
-            }
-            None => None,
-        };
-        return tauri::async_runtime::spawn_blocking(move || {
-            let temp_png = std::env::temp_dir()
-                .join(format!("sightline-clip-{}.png", uuid::Uuid::new_v4()));
-            let mut created_temp = false;
-            let image_path = if let Some(bytes) = png_bytes.filter(|b| !b.is_empty()) {
-                fs::write(&temp_png, bytes).map_err(|e| e.to_string())?;
+    let resolved_asset = match file {
+        Some(rel) => {
+            let root = library_path(&app)?;
+            let asset = trash::resolve_asset_disk_path(&root, &rel, trashed)?;
+            Some(asset)
+        }
+        None => None,
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let temp_png = std::env::temp_dir()
+            .join(format!("sightline-clip-{}.png", uuid::Uuid::new_v4()));
+        let mut created_temp = false;
+        let image_path = if let Some(bytes) = png_bytes.filter(|b| !b.is_empty()) {
+            fs::write(&temp_png, bytes).map_err(|e| e.to_string())?;
+            created_temp = true;
+            temp_png.clone()
+        } else if let Some(asset) = resolved_asset {
+            let ext = asset
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .unwrap_or_default();
+            if time.is_none() && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif") {
+                asset
+            } else {
+                let ffmpeg = runtime_tools::ensure_ffmpeg()?;
+                let mut ff = Command::new(ffmpeg);
+                #[cfg(target_os = "windows")]
+                ff.creation_flags(0x08000000);
+                ff.args(["-v", "error", "-y"]);
+                if let Some(time) = time {
+                    ff.arg("-ss").arg(format!("{time:.6}"));
+                }
+                let out = ff
+                    .arg("-i")
+                    .arg(&asset)
+                    .args(["-frames:v", "1"])
+                    .arg(&temp_png)
+                    .output()
+                    .map_err(|e| format!("Could not convert image for clipboard: {e}"))?;
+                if !out.status.success() || !temp_png.is_file() {
+                    let _ = fs::remove_file(&temp_png);
+                    return Err("Could not prepare image for clipboard".into());
+                }
                 created_temp = true;
                 temp_png.clone()
-            } else if let Some(asset) = resolved_asset {
-                let ext = asset
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .map(|e| e.to_ascii_lowercase())
-                    .unwrap_or_default();
-                if time.is_none() && matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "gif") {
-                    asset
-                } else {
-                    let ffmpeg = runtime_tools::ensure_ffmpeg()?;
-                    let mut ff = Command::new(ffmpeg);
-                    ff.creation_flags(0x08000000);
-                    ff.args(["-v", "error", "-y"]);
-                    if let Some(time) = time {
-                        ff.arg("-ss").arg(format!("{time:.6}"));
-                    }
-                    let out = ff
-                        .arg("-i")
-                        .arg(&asset)
-                        .args(["-frames:v", "1"])
-                        .arg(&temp_png)
-                        .output()
-                        .map_err(|e| format!("Could not convert image for clipboard: {e}"))?;
-                    if !out.status.success() || !temp_png.is_file() {
-                        let _ = fs::remove_file(&temp_png);
-                        return Err("Could not prepare image for clipboard".into());
-                    }
-                    created_temp = true;
-                    temp_png.clone()
-                }
-            } else {
-                return Err("No image provided to copy".into());
-            };
+            }
+        } else {
+            return Err("No image provided to copy".into());
+        };
 
-            let canonical = fs::canonicalize(&image_path).unwrap_or(image_path);
+        let result = (|| -> Result<(), String> {
+            let decoded = image::open(&image_path)
+                .map_err(|e| format!("Could not read image: {e}"))?
+                .into_rgba8();
+            let (width, height) = decoded.dimensions();
+            let data = arboard::ImageData {
+                width: width as usize,
+                height: height as usize,
+                bytes: decoded.into_raw().into(),
+            };
+            let mut clipboard = arboard::Clipboard::new()
+                .map_err(|e| format!("Could not access clipboard: {e}"))?;
+            clipboard.set_image(data)
+                .map_err(|e| format!("Could not copy image to clipboard: {e}"))?;
+            Ok(())
+        })();
+
+        #[cfg(target_os = "windows")]
+        if result.is_err() {
+            let canonical = fs::canonicalize(&image_path).unwrap_or(image_path.clone());
             let display = canonical.to_string_lossy();
             let clean = display.strip_prefix(r"\\?\").unwrap_or(&display).to_string();
 
@@ -1506,55 +1524,47 @@ async fn copy_image_to_clipboard(
                 .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
                 .env("SIGHTLINE_CLIP_IMG", &clean)
                 .output();
-            if created_temp {
-                let _ = fs::remove_file(&temp_png);
+            if let Ok(out) = output {
+                if out.status.success() {
+                    if created_temp {
+                        let _ = fs::remove_file(&temp_png);
+                    }
+                    return Ok(());
+                }
             }
-            let output = output.map_err(|e| format!("Could not access clipboard: {e}"))?;
-            if output.status.success() {
-                Ok(())
-            } else {
-                Err(format!(
-                    "Could not copy image to clipboard: {}",
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ))
-            }
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        let _ = (app, file, png_bytes, trashed, time);
-        Err("Native image clipboard fallback is only configured for Windows".into())
-    }
+        }
+
+        if created_temp {
+            let _ = fs::remove_file(&temp_png);
+        }
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn copy_video_frame_to_clipboard(app: tauri::AppHandle, file: String, trashed: Option<bool>, time: f64) -> Result<(), String> {
     if !time.is_finite() || time < 0.0 { return Err("Invalid frame time".into()); }
-    #[cfg(target_os = "windows")]
-    {
-        let root = library_path(&app)?;
-        let asset = trash::resolve_asset_disk_path(&root, &file, trashed)?;
-        tauri::async_runtime::spawn_blocking(move || {
-            let ffmpeg = runtime_tools::ensure_ffmpeg()?;
-            let mut ff = Command::new(ffmpeg);
-            ff.creation_flags(0x08000000);
-            let output = ff.args(["-v", "error", "-ss"]).arg(format!("{time:.6}"))
-                .arg("-i").arg(asset).args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
-                .output().map_err(|e| format!("Could not capture video frame: {e}"))?;
-            if !output.status.success() || output.stdout.is_empty() {
-                return Err("Could not capture video frame".into());
-            }
-            let image = image::load_from_memory_with_format(&output.stdout, image::ImageFormat::Png)
-                .map_err(|e| format!("Could not decode video frame: {e}"))?.into_rgba8();
-            let (width, height) = image.dimensions();
-            let data = arboard::ImageData { width: width as usize, height: height as usize, bytes: image.into_raw().into() };
-            arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_image(data))
-                .map_err(|e| format!("Could not access clipboard: {e}"))
-        }).await.map_err(|e| e.to_string())?
-    }
-    #[cfg(not(target_os = "windows"))]
-    { let _ = (app, file, trashed); Err("Native frame copying is only available on Windows".into()) }
+    let root = library_path(&app)?;
+    let asset = trash::resolve_asset_disk_path(&root, &file, trashed)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let ffmpeg = runtime_tools::ensure_ffmpeg()?;
+        let mut ff = Command::new(ffmpeg);
+        #[cfg(target_os = "windows")]
+        ff.creation_flags(0x08000000);
+        let output = ff.args(["-v", "error", "-ss"]).arg(format!("{time:.6}"))
+            .arg("-i").arg(asset).args(["-frames:v", "1", "-f", "image2pipe", "-vcodec", "png", "pipe:1"])
+            .output().map_err(|e| format!("Could not capture video frame: {e}"))?;
+        if !output.status.success() || output.stdout.is_empty() {
+            return Err("Could not capture video frame".into());
+        }
+        let image = image::load_from_memory_with_format(&output.stdout, image::ImageFormat::Png)
+            .map_err(|e| format!("Could not decode video frame: {e}"))?.into_rgba8();
+        let (width, height) = image.dimensions();
+        let data = arboard::ImageData { width: width as usize, height: height as usize, bytes: image.into_raw().into() };
+        arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_image(data))
+            .map_err(|e| format!("Could not access clipboard: {e}"))
+    }).await.map_err(|e| e.to_string())?
 }
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Capture {
@@ -1735,15 +1745,72 @@ fn parse_windows_font_reg_line(line: &str, windows_fonts_dir: &Path) -> Option<S
 
 fn system_font_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(windir) = std::env::var_os("WINDIR") {
-        dirs.push(PathBuf::from(windir).join("Fonts"));
-    } else {
-        dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(windir) = std::env::var_os("WINDIR") {
+            dirs.push(PathBuf::from(windir).join("Fonts"));
+        } else {
+            dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+        }
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Microsoft").join("Windows").join("Fonts"));
+    #[cfg(target_os = "linux")]
+    {
+        dirs.push(PathBuf::from("/usr/share/fonts"));
+        dirs.push(PathBuf::from("/usr/local/share/fonts"));
+        if let Some(data) = std::env::var_os("XDG_DATA_HOME") {
+            dirs.push(PathBuf::from(data).join("fonts"));
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let h = PathBuf::from(home);
+            dirs.push(h.join(".local").join("share").join("fonts"));
+            dirs.push(h.join(".fonts"));
+        }
     }
     dirs
+}
+
+fn scan_font_dir_recursive(
+    dir: &Path,
+    seen_paths: &mut std::collections::HashSet<String>,
+    variants: &mut Vec<SystemFontVariant>,
+) {
+    let Ok(entries) = fs::read_dir(dir) else { return; };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            scan_font_dir_recursive(&p, seen_paths, variants);
+        } else if p.is_file() {
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            if !is_font_ext(&ext) {
+                continue;
+            }
+            let path_str = p.to_string_lossy().into_owned();
+            if !seen_paths.insert(path_str.to_ascii_lowercase()) {
+                continue;
+            }
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Font")
+                .replace(['_', '-'], " ");
+            let (family, weight, style) = infer_font_weight_and_style(&stem);
+            variants.push(SystemFontVariant {
+                family,
+                full_name: stem,
+                weight,
+                style,
+                path: path_str,
+                format: ext.to_ascii_uppercase(),
+            });
+        }
+    }
 }
 
 #[tauri::command]
@@ -1770,9 +1837,25 @@ async fn list_system_fonts() -> Result<Vec<SystemFontVariant>, String> {
                     }
                 }
             }
-            for dir in dirs {                if let Ok(entries) = fs::read_dir(&dir) {
-                    for entry in entries.flatten() {
-                        let p = entry.path();
+            for dir in dirs {
+                scan_font_dir_recursive(&dir, &mut seen_paths, &mut variants);
+            }
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let fc_output = Command::new("fc-list")
+                .args(["-f", "%{file}\t%{family}\t%{style}\t%{weight}\n"])
+                .output();
+            if let Ok(out) = fc_output {
+                if out.status.success() {
+                    let text = String::from_utf8_lossy(&out.stdout);
+                    for line in text.lines() {
+                        let parts: Vec<&str> = line.split('\t').collect();
+                        if parts.len() < 3 {
+                            continue;
+                        }
+                        let file_path = parts[0].trim();
+                        let p = Path::new(file_path);
                         if !p.is_file() {
                             continue;
                         }
@@ -1784,25 +1867,28 @@ async fn list_system_fonts() -> Result<Vec<SystemFontVariant>, String> {
                         if !is_font_ext(&ext) {
                             continue;
                         }
-                        let path_str = p.to_string_lossy().into_owned();
+                        let path_str = file_path.to_string();
                         if !seen_paths.insert(path_str.to_ascii_lowercase()) {
                             continue;
                         }
-                        let stem = p
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("Font")
-                            .replace(['_', '-'], " ");
-                        let (family, weight, style) = infer_font_weight_and_style(&stem);
+                        let raw_family = parts[1].split(',').next().unwrap_or("").trim();
+                        let raw_style = parts[2].split(',').next().unwrap_or("Regular").trim();
+                        let full_name = format!("{raw_family} {raw_style}").trim().to_string();
+                        let (family, weight, style) = infer_font_weight_and_style(&full_name);
                         variants.push(SystemFontVariant {
                             family,
-                            full_name: stem,
+                            full_name,
                             weight,
                             style,
                             path: path_str,
                             format: ext.to_ascii_uppercase(),
                         });
                     }
+                }
+            }
+            if variants.is_empty() {
+                for dir in system_font_dirs() {
+                    scan_font_dir_recursive(&dir, &mut seen_paths, &mut variants);
                 }
             }
         }
@@ -2259,10 +2345,15 @@ fn acknowledge_capture(app: tauri::AppHandle, capture: Capture) -> Result<(), St
     Ok(())
 }
 fn main() {
-    #[cfg(target_os = "windows")]
     if std::env::args().any(|arg| arg == "--discover-refresh") {
-        if let Some(appdata) = std::env::var_os("APPDATA") {
-            let dir = PathBuf::from(appdata).join("com.sightline.app");
+        #[cfg(target_os = "windows")]
+        let app_dir = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("com.sightline.app"));
+        #[cfg(not(target_os = "windows"))]
+        let app_dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .map(|c| c.join("com.sightline.app"));
+        if let Some(dir) = app_dir {
             let stamp = dir.join("discover-scheduled-success.txt");
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
             let last = fs::read_to_string(&stamp).ok().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
