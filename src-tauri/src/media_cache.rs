@@ -190,13 +190,16 @@ fn status_only(status: StatusCode) -> Response<Vec<u8>> {
 pub fn serve_discover_thumb(app: &tauri::AppHandle, uri_path: &str) -> Response<Vec<u8>> {
     let name = uri_path.trim_start_matches('/');
     if !valid_name(name) {
+        eprintln!("[sthumb] invalid name: {:?}", name);
         return status_only(StatusCode::BAD_REQUEST);
     }
     let Ok((images, thumbs)) = discover_dirs(app) else {
+        eprintln!("[sthumb] could not get discover dirs");
         return status_only(StatusCode::INTERNAL_SERVER_ERROR);
     };
     let src = images.join(name);
     if !src.is_file() {
+        eprintln!("[sthumb] src not found on disk: {:?}", src);
         return status_only(StatusCode::NOT_FOUND);
     }
     let ext = extension(name);

@@ -2402,12 +2402,29 @@ fn main() {
                 let _ = bridge_setup::sync_bundled_extension(&handle);
                 let _ = bridge_setup::refresh_existing_bridge_manifest();
             });
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.open_devtools();
+            }
             Ok(())
         })
         .register_asynchronous_uri_scheme_protocol(media_cache::THUMB_SCHEME, |ctx, request, responder| {
             let app = ctx.app_handle().clone();
-            let path = request.uri().path().to_string();
-            std::thread::spawn(move || responder.respond(media_cache::serve_discover_thumb(&app, &path)));
+            let uri = request.uri().clone();
+            std::thread::spawn(move || {
+                let path = uri.path();
+                let host = uri.host().unwrap_or_default();
+                eprintln!("[sthumb] request uri: {}, host: {}, path: {}", uri, host, path);
+                let raw_name = if path.trim_matches('/').is_empty() && !host.is_empty() && host != "localhost" {
+                    host
+                } else {
+                    path.trim_start_matches('/')
+                };
+                let decoded = url::form_urlencoded::parse(raw_name.as_bytes())
+                    .next()
+                    .map(|(k, _)| k.into_owned())
+                    .unwrap_or_else(|| raw_name.to_string());
+                responder.respond(media_cache::serve_discover_thumb(&app, &decoded));
+            });
         })
         .invoke_handler(tauri::generate_handler![
             refresh_discover_catalog,
