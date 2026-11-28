@@ -123,6 +123,12 @@ fn initialize_discover_catalog(app: tauri::AppHandle, data: String) -> Result<()
         }
     })();
     let _ = fs::remove_file(temp);
+    if result.is_ok() {
+        let p = path.clone();
+        std::thread::spawn(move || {
+            let _ = cache_discover_images(&p);
+        });
+    }
     result
 }
 fn run_discover_refresh(path: &Path) -> Result<String, String> {
@@ -2441,6 +2447,11 @@ fn main() {
             std::thread::spawn(move || {
                 let _ = bridge_setup::sync_bundled_extension(&handle);
                 let _ = bridge_setup::refresh_existing_bridge_manifest();
+                if let Ok(path) = catalog_path(&handle) {
+                    if path.is_file() {
+                        let _ = cache_discover_images(&path);
+                    }
+                }
             });
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.open_devtools();
@@ -2451,19 +2462,25 @@ fn main() {
             let app = ctx.app_handle().clone();
             let uri = request.uri().clone();
             std::thread::spawn(move || {
-                let path = uri.path();
-                let host = uri.host().unwrap_or_default();
-                eprintln!("[sthumb] request uri: {}, host: {}, path: {}", uri, host, path);
-                let raw_name = if path.trim_matches('/').is_empty() && !host.is_empty() && host != "localhost" {
-                    host
-                } else {
-                    path.trim_start_matches('/')
-                };
-                let decoded = url::form_urlencoded::parse(raw_name.as_bytes())
-                    .next()
-                    .map(|(k, _)| k.into_owned())
-                    .unwrap_or_else(|| raw_name.to_string());
-                responder.respond(media_cache::serve_discover_thumb(&app, &decoded));
+                let uri_str = uri.to_string();
+                let url_obj = url::Url::parse(&uri_str).ok();
+                let target = url_obj
+                    .as_ref()
+                    .and_then(|u| u.query_pairs().find(|(k, _)| k == "u").map(|(_, v)| v.into_owned()))
+                    .unwrap_or_else(|| {
+                        let path = uri.path();
+                        let host = uri.host().unwrap_or_default();
+                        let raw = if path.trim_matches('/').is_empty() && !host.is_empty() && host != "localhost" {
+                            host
+                        } else {
+                            path.trim_start_matches('/')
+                        };
+                        url::form_urlencoded::parse(raw.as_bytes())
+                            .next()
+                            .map(|(k, _)| k.into_owned())
+                            .unwrap_or_else(|| raw.to_string())
+                    });
+                responder.respond(media_cache::serve_discover_thumb(&app, &target));
             });
         })
         .invoke_handler(tauri::generate_handler![

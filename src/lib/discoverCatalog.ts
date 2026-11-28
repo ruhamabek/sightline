@@ -71,8 +71,13 @@ export function invalidateDiscoverCatalog() {
  * `sthumb` scheme, which serves a 960px copy. Use the original path only where full size matters.
  */
 export function discoverCoverSrc(image: string, imageDir: string): string {
-  if (!image.startsWith('local:')) return image;
-  const name = image.slice(6);
-  if (isNative()) return convertFileSrc(name, 'sthumb');
-  return imageDir ? convertFileSrc(`${imageDir.replace(/\\+$/, '')}/${name}`) : image;
+  if (image.startsWith('local:')) {
+    const name = image.slice(6);
+    if (isNative()) return convertFileSrc(name, 'sthumb');
+    return imageDir ? convertFileSrc(`${imageDir.replace(/\\+$/, '')}/${name}`) : image;
+  }
+  if (isNative() && (image.startsWith('http://') || image.startsWith('https://'))) {
+    return convertFileSrc(`?u=${encodeURIComponent(image)}`, 'sthumb');
+  }
+  return image;
 }

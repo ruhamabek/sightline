@@ -2,6 +2,7 @@ import concurrent.futures,hashlib,json,mimetypes,os,sys,tempfile,urllib.request
 from pathlib import Path
 
 catalog=Path(sys.argv[1])
+catalog.parent.mkdir(parents=True, exist_ok=True)
 # Share the catalog lock with refresh and edits across app processes.
 lock_file=open(catalog.with_suffix('.lock'),'a+b')
 lock_file.seek(0); lock_file.write(b'0'); lock_file.flush(); lock_file.seek(0)

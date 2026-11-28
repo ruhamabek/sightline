@@ -186,30 +186,83 @@ fn status_only(status: StatusCode) -> Response<Vec<u8>> {
     respond(status, Vec::new(), "text/plain", false)
 }
 
-/// Handler for `sthumb://localhost/<discover image name>`.
+/// Handler for `sthumb://localhost/<discover image name>` or `sthumb://localhost?u=<encoded_url>`.
 pub fn serve_discover_thumb(app: &tauri::AppHandle, uri_path: &str) -> Response<Vec<u8>> {
-    let name = uri_path.trim_start_matches('/');
-    if !valid_name(name) {
-        eprintln!("[sthumb] invalid name: {:?}", name);
-        return status_only(StatusCode::BAD_REQUEST);
-    }
+    let raw = uri_path.trim_start_matches('/');
     let Ok((images, thumbs)) = discover_dirs(app) else {
-        eprintln!("[sthumb] could not get discover dirs");
         return status_only(StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let src = images.join(name);
+
+    let (src, name) = if raw.starts_with("http://") || raw.starts_with("https://") {
+        let hash = {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut hasher = DefaultHasher::new();
+            raw.hash(&mut hasher);
+            format!("{:016x}", hasher.finish())
+        };
+        // Check if an existing file with this hash prefix exists in discover-images
+        let existing = fs::read_dir(&images).ok().and_then(|mut entries| {
+            entries.find_map(|e| {
+                let entry = e.ok()?;
+                let fname = entry.file_name().to_string_lossy().into_owned();
+                if fname.starts_with(&hash) {
+                    Some(fname)
+                } else {
+                    None
+                }
+            })
+        });
+
+        let file_name = if let Some(found) = existing {
+            found
+        } else {
+            // Download synchronously using curl
+            let ext = Path::new(raw.split('?').next().unwrap_or(raw))
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("png");
+            let target_name = format!("{hash}.{ext}");
+            let target_path = images.join(&target_name);
+            let tmp_path = images.join(format!("{target_name}.tmp-{}", uuid::Uuid::new_v4()));
+
+            let success = Command::new("curl")
+                .args(["-fsSL", "--connect-timeout", "10", "--max-time", "30", "-A", "Mozilla/5.0", "-o"])
+                .arg(&tmp_path)
+                .arg(raw)
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+
+            if success && tmp_path.is_file() {
+                let _ = fs::rename(&tmp_path, &target_path);
+                target_name
+            } else {
+                let _ = fs::remove_file(&tmp_path);
+                return status_only(StatusCode::NOT_FOUND);
+            }
+        };
+        let path = images.join(&file_name);
+        (path, file_name)
+    } else {
+        if !valid_name(raw) {
+            return status_only(StatusCode::BAD_REQUEST);
+        }
+        let path = images.join(raw);
+        (path, raw.to_string())
+    };
+
     if !src.is_file() {
-        eprintln!("[sthumb] src not found on disk: {:?}", src);
         return status_only(StatusCode::NOT_FOUND);
     }
-    let ext = extension(name);
+    let ext = extension(&name);
     if !passthrough(&ext) {
-        let out = thumb_path(&thumbs, name);
+        let out = thumb_path(&thumbs, &name);
         if let Ok(bytes) = fs::read(&out) {
             return respond(StatusCode::OK, bytes, "image/jpeg", true);
         }
-        std::thread::spawn(move || ensure_thumb(src.clone(), out));
-        let src = images.join(name);
+        let src_clone = src.clone();
+        std::thread::spawn(move || ensure_thumb(src_clone, out));
         return match fs::read(&src) {
             Ok(bytes) => respond(StatusCode::OK, bytes, mime(&ext), false),
             Err(_) => status_only(StatusCode::NOT_FOUND),
