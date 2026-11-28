@@ -14,11 +14,15 @@ use serde::Serialize;
 #[cfg(target_os = "windows")]
 const NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
+#[cfg(target_os = "windows")]
 const FFMPEG_PRIMARY_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
+#[cfg(target_os = "windows")]
 const FFMPEG_FALLBACK_URL: &str =
     "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip";
+#[cfg(target_os = "windows")]
 const PYTHON_EMBED_URL: &str =
     "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip";
+#[cfg(target_os = "windows")]
 const GALLERY_DL_EXE_URL: &str =
     "https://github.com/mikf/gallery-dl/releases/latest/download/gallery-dl.exe";
 
@@ -243,6 +247,7 @@ pub fn find_gallery_dl() -> Option<GalleryDlTool> {
     None
 }
 
+#[allow(dead_code)]
 pub fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return None;
@@ -269,6 +274,7 @@ pub fn find_file_recursive(dir: &Path, filename: &str) -> Option<PathBuf> {
     None
 }
 
+#[allow(dead_code)]
 fn download_file(urls: &[&str], dest: &Path) -> Result<(), String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -301,6 +307,7 @@ fn download_file(urls: &[&str], dest: &Path) -> Result<(), String> {
     Err(last_err)
 }
 
+#[allow(dead_code)]
 fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
     fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let tar = if cfg!(windows) { "tar.exe" } else { "tar" };
@@ -340,6 +347,7 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<(), String> {
     Err("Could not extract archive".into())
 }
 
+#[allow(dead_code)]
 fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst).map_err(|e| e.to_string())?;
     for entry in fs::read_dir(src).map_err(|e| e.to_string())? {

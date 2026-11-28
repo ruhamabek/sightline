@@ -1699,6 +1699,7 @@ fn infer_font_weight_and_style(label: &str) -> (String, u16, String) {
     (family, weight, style)
 }
 
+#[cfg(target_os = "windows")]
 fn parse_windows_font_reg_line(line: &str, windows_fonts_dir: &Path) -> Option<SystemFontVariant> {
     let trimmed = line.trim();
     if trimmed.is_empty() {

@@ -78,6 +78,7 @@ pub struct VideoExportResult {
     pub has_audio: bool,
 }
 
+#[allow(dead_code)]
 pub fn ffprobe_program() -> PathBuf {
     let probe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
     super::runtime_tools::find_ffprobe().unwrap_or_else(|| PathBuf::from(probe_name))
